@@ -23,6 +23,16 @@ class TestXFormatting(unittest.TestCase):
         self.assertEqual(indent_lines_list(['a', 'b'], 1, 2), ['  a', '  b'])
         return
     
+    def test_indent_lines_list_multiline_item(self):
+        """MYT-541: a multi-line item becomes indented lines, not single characters."""
+        self.assertEqual(indent_lines_list(["a\nb"], 1), ["    a", "    b"])
+        return
+
+    def test_indent_lines_given_list_separates_lines(self):
+        """MYT-541: indent_lines(list) keeps the lines on separate lines."""
+        self.assertEqual(indent_lines(["a", "b"], 1).splitlines(), ["    a", "    b"])
+        return
+
     def test_split_and_indent_lines(self):
         self.assertEqual(split_and_indent_lines('  a\n  b', 1, 2), ['  a', '  b'])
         return

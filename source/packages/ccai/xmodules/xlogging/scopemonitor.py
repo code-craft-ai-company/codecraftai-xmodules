@@ -91,37 +91,52 @@ class ScopeMonitor:
             insert_into_ordered_list_ascending(self._monitors, monitor)
 
             if not self._active:
-                self._timer = threading.Timer(self.SCOPE_MONITOR_INTERVAL, self._monitor_tick)
-                self._timer.start()
+                self._locked_start_timer()
                 self._active = True
         finally:
             self._monitors_lock.release()
 
         return
 
+    def _locked_start_timer(self):
+        """
+            Arms the timer for the next monitor tick.  The caller must hold the monitors lock.
+            The timer thread is a daemon so a pending tick never holds up process exit.
+        """
+        self._timer = threading.Timer(self.SCOPE_MONITOR_INTERVAL, self._monitor_tick)
+        self._timer.daemon = True
+        self._timer.start()
+        return
+
     def _monitor_tick(self):
         """
             Timer callback used to check for expired scopes.
+
+            Scopes that have been exited are dropped without a notification, scopes that have
+            expired without being exited are notified once and dropped.  The timer is re-armed
+            for as long as scopes remain to be watched.
         """
         self._monitors_lock.acquire()
         try:
+            remaining = []
+            for nxt_monitor in self._monitors:
+                if nxt_monitor.exited:
+                    continue
+
+                if nxt_monitor.expired:
+                    nxt_monitor.trigger_notification()
+                    continue
+
+                remaining.append(nxt_monitor)
+
+            self._monitors[:] = remaining
+
             if len(self._monitors) > 0:
-                while True:
-                    firstMonitor = self._monitors[0]
-                    if firstMonitor.expired:
-                        firstMonitor.trigger_notification()
-                        del self._monitors[0]
-
-                        if len(self._monitors) == 0:
-                            self._timer.cancel()
-                            del self._timer
-
-                            self._active = False
-
-                    else:
-                        break
+                self._locked_start_timer()
+            else:
+                self._timer = None
+                self._active = False
         finally:
             self._monitors_lock.release()
 
         return
-

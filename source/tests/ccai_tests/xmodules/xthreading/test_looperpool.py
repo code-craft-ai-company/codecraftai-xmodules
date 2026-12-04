@@ -1,3 +1,4 @@
+import threading
 import unittest
 import time
 
@@ -22,6 +23,33 @@ class DummyLooper(Looper):
 
     def join(self):
         self._thread.join(timeout=THREAD_JOIN_TIMEOUT)
+
+
+class PlainLooper(Looper):
+    """A looper that relies on the base class 'join', the way LooperPool.shutdown uses it."""
+
+    def __init__(self, queue, processed=None, **kwargs):
+        super().__init__(queue, **kwargs)
+        self.processed = processed if processed is not None else []
+
+    def loop(self, packet):
+        self.processed.append(packet)
+
+
+def _run_with_timeout(func, timeout=THREAD_JOIN_TIMEOUT):
+    """Run func in a daemon thread; return (finished, exception)."""
+    result = {"exc": None}
+
+    def target():
+        try:
+            func()
+        except BaseException as xcpt:  # noqa: B036 - record any failure for the assertion
+            result["exc"] = xcpt
+
+    th = threading.Thread(target=target, daemon=True)
+    th.start()
+    th.join(timeout)
+    return (not th.is_alive(), result["exc"])
 
 
 class TestLooperPool(unittest.TestCase):
@@ -61,6 +89,34 @@ class TestLooperPool(unittest.TestCase):
         self._stop_pool(pool)
         with self.assertRaises(LooperError):
             pool.push_work('late')
+
+    def test_shutdown_stops_all_workers(self):
+        """MYT-145: LooperPool.shutdown must not raise and must stop every worker."""
+        pool = LooperPool(PlainLooper, group_name='myt-145', min_loopers=2, max_loopers=2,
+                          highwater=100, daemon=True)
+        pool.start_pool()
+        loopers = list(pool._threads)
+
+        finished, exc = _run_with_timeout(pool.shutdown)
+        self.assertIsNone(exc, "shutdown raised %r" % exc)
+        self.assertTrue(finished, "shutdown did not return")
+        self.assertEqual([lp._thread.is_alive() for lp in loopers], [False, False])
+
+    def test_push_work_packets_processes_all(self):
+        """MYT-544 via LooperPool: all pushed packets are processed."""
+        processed = []
+        pool = LooperPool(PlainLooper, group_name='myt-544', min_loopers=1, max_loopers=1,
+                          highwater=100, daemon=True, processed=processed)
+        pool.start_pool()
+        pool.push_work_packets(["a", "b", "c", "d"])
+
+        deadline = time.monotonic() + THREAD_JOIN_TIMEOUT
+        while len(processed) < 4 and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        self._stop_pool(pool)
+
+        self.assertEqual(processed, ["a", "b", "c", "d"])
 
 
 if __name__ == '__main__':

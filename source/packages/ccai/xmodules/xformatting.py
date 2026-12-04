@@ -98,7 +98,7 @@ def indent_lines(msg: Union[str, List[str]], level: int, indent: int=4) -> str:
     elif isinstance(msg, list) or isinstance(msg, tuple):
         msglines = indent_lines_list(msg, level, indent)
 
-        indented = "".join(msglines)
+        indented = os.linesep.join(msglines)
 
     return indented
 
@@ -147,7 +147,7 @@ def indent_lines_list(msglines: Union[List[str], Tuple[str]], level: int, indent
 
     for nxtline in msglines:
         if nxtline.find("\n") > -1:
-            sub_lines = indent_lines(nxtline, level, indent)
+            sub_lines = indent_lines(nxtline, level, indent).splitlines()
             outlines.extend(sub_lines)
         else:
             outlines.append(f"{pfx}{nxtline}")

@@ -80,15 +80,32 @@ class Looper:
         self._thread.name = name
         return
 
-    def wait_for_exit(self, timeout: Optional[str]=None):
+    def join(self, timeout: Optional[float]=None) -> None:
+        """
+            Method to join the looper thread, the same as :meth:`threading.Thread.join`.
+
+            :param timeout: Optional maximum seconds to wait for the thread to end. ``None``
+                (the default) waits indefinitely.
+        """
+        if self._thread is None:
+            raise LooperError("Looper: join called before Looper was started.") from None
+
+        self._thread.join(timeout=timeout)
+        return
+
+    def wait_for_exit(self, timeout: Optional[float]=None) -> bool:
         """
             Method to wait for the looper thread to exit.
+
+            :param timeout: Optional maximum seconds to wait. ``None`` (the default) waits indefinitely.
+
+            :returns: ``True`` if the looper has exited, ``False`` if the timeout expired first.
         """
         if self._exit_gate is None:
             raise LooperError("Looper: wait_for_exit called before Looper was started.") from None
 
-        self._exit_gate.wait(timeout=timeout)
-        return
+        rtnval = self._exit_gate.wait(timeout=timeout)
+        return rtnval
 
     def loop(self, packet) -> bool: # pylint: disable=no-self-use
         """
@@ -106,21 +123,27 @@ class Looper:
         self._running = True
         start_gate.set()
 
-        while True:
+        try:
+            while True:
 
-            packet = queue.pop()
+                packet = queue.pop()
 
-            # If we pop a LooperQueueShutdown from the queue
-            # the queue is shut down and we should exit
-            if isinstance(packet, LooperQueueShutdown):
-                break
+                # If we pop a LooperQueueShutdown from the queue
+                # the queue is shut down and we should exit
+                if isinstance(packet, LooperQueueShutdown):
+                    break
 
-            # We may have been woken up so we can exit
-            if packet is None or not self._running:
-                break
+                # We may have been woken up so we can exit
+                if packet is None or not self._running:
+                    break
 
-            self.loop(packet)
+                self.loop(packet)
 
-            # end while True
+                # end while True
+        finally:
+            # Open the exit gate however the loop ends so 'wait_for_exit' never waits on a
+            # thread that is gone.  Exceptions raised by 'loop' still propagate.
+            self._running = False
+            self._exit_gate.set()
 
         return

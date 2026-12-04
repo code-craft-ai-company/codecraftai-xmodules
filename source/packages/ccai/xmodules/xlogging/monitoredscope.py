@@ -12,7 +12,7 @@ __copyright__ = "Copyright 2025, Code Craft AI LLC"
 __credits__ = []
 
 
-from typing import Type
+from typing import Type, Union
 
 from types import TracebackType
 
@@ -57,20 +57,39 @@ class MonitoredScope:
 
     ERROR_COMPARISON_TYPE_MESSAGE = "Comparison is only support between two 'MonitoredScope' objects."
 
-    def __init__(self, label, message, timeout_ctx: TimeoutContext, notify_delay: timedelta=DEFAULT_MONITORED_SCOPE_NOTIFY_DELAY):
+    def __init__(self, label, message, timeout_ctx: TimeoutContext,
+                 notify_delay: Union[timedelta, int, float]=DEFAULT_MONITORED_SCOPE_NOTIFY_DELAY):
         """
             Creates a :class:`MonitoredScope` instance.
 
             :param label: Human readable label for the scope.
             :param message: Message logged if the scope expires.
-            :param timeout_ctx: Timeout context controlling expiration.
-            :param notify_delay: Delay before notification is triggered.
+            :param timeout_ctx: Timeout context whose ``timeout`` sets how long the scope may be
+                                occupied.  The scope only reads the context, it never resets or
+                                modifies it, so a caller may share one context across a retry loop.
+            :param notify_delay: Delay before notification is triggered, as a :class:`timedelta`
+                                 or as a number of seconds (int or float).
+
+            :raises TypeError: If ``notify_delay`` is not a timedelta, int or float.
         """
+        if isinstance(notify_delay, bool) or not isinstance(notify_delay, (timedelta, int, float)):
+            errmsg = "MonitoredScope: 'notify_delay' must be a timedelta or a number of seconds, " \
+                     "got {!r}.".format(notify_delay)
+            raise TypeError(errmsg)
+
+        if not isinstance(notify_delay, timedelta):
+            notify_delay = timedelta(seconds=notify_delay)
+
         self._id = str(uuid.uuid4())
         self._label = label
         self._message = message
         self._timeout_ctx = timeout_ctx
         self._notify_delay = notify_delay
+
+        # The scope keeps its own begin and end marks, set when the scope is entered, so the
+        # caller's timeout context is never restarted by entering a scope.
+        self._start_time = None
+        self._end_time = None
 
         self._diag_func = None
         self._diag_args = None
@@ -92,7 +111,8 @@ class MonitoredScope:
             from ccai.xmodules.xlogging.scopemonitor import ScopeMonitor
             global_scope_monitor = ScopeMonitor()
 
-        self._timeout_ctx.mark_begin()
+        self._start_time = datetime.now()
+        self._end_time = self._start_time + timedelta(seconds=self._timeout_ctx.timeout)
 
         global_scope_monitor.register_monitor(self)
 
@@ -113,7 +133,7 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise ValueError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time == other._timeout_ctx.end_time
+        return self._end_time == other._end_time
 
     def __ge__(self, other: "MonitoredScope"):
         """
@@ -122,7 +142,7 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise TypeError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time >= other._timeout_ctx.end_time
+        return self._end_time >= other._end_time
 
     def __gt__(self, other: "MonitoredScope"):
         """
@@ -131,7 +151,7 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise TypeError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time > other._timeout_ctx.end_time
+        return self._end_time > other._end_time
 
     def __le__(self, other: "MonitoredScope"):
         """
@@ -140,7 +160,7 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise TypeError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time <= other._timeout_ctx.end_time
+        return self._end_time <= other._end_time
 
     def __lt__(self, other: "MonitoredScope"):
         """
@@ -149,7 +169,7 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise TypeError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time < other._timeout_ctx.end_time
+        return self._end_time < other._end_time
 
     def __ne__(self, other: "MonitoredScope"):
         """
@@ -158,7 +178,15 @@ class MonitoredScope:
         if not isinstance(other, MonitoredScope):
             raise ValueError(self.ERROR_COMPARISON_TYPE_MESSAGE)
 
-        return self._timeout_ctx.end_time != other._timeout_ctx.end_time
+        return self._end_time != other._end_time
+
+    @property
+    def end_time(self) -> datetime:
+        """
+            The time at which the scope times out, measured from when the scope was entered.
+            ``None`` until the scope has been entered.
+        """
+        return self._end_time
 
     @property
     def exited(self):
@@ -175,7 +203,7 @@ class MonitoredScope:
         """
         is_expired = False
         now = datetime.now()
-        if now > (self._timeout_ctx.end_time + self._notify_delay):
+        if self._end_time is not None and now > (self._end_time + self._notify_delay):
             is_expired = True
         return is_expired
 
@@ -218,7 +246,7 @@ class MonitoredScope:
         """
         if not self._triggered:
             self._triggered = True
-            if self.expired:
+            if self.expired and not self._exited:
 
                 errlines = [
                     "MonitoredScope({}): Timeout waiting for thread to exit monitored scope.".format(self._label),

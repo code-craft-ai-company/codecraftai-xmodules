@@ -25,6 +25,10 @@ class ReadWriteLock:
         The :class:`ReadWriteLock` implements a lock with read/write semantics that allows multiple
         readers threads to hold read access to the lock at a time or that allows a single writer to
         hold write access to the lock.
+
+        Writers are preferred: once a writer is waiting, threads that do not already hold read
+        access wait until the writer has had its turn.  All state is guarded by one condition
+        variable and every release wakes all waiters so each can re-check its own condition.
     """
 
 
@@ -32,13 +36,10 @@ class ReadWriteLock:
         """
             Initializes the :class:`ReadWriteLock`.
         """
-        self._read_gate = threading.Event()
-        self._read_gate.set()
-        self._write_gate = threading.Semaphore(1)
-        self._read_write_pivot = 0
-        self._lock = threading.Lock()
+        self._lock = threading.Condition(threading.Lock())
 
-        self._readers = []
+        # Maps a reader thread id to the number of read holds that thread has.
+        self._readers = {}
         self._writer = None
         self._writers_waiting = 0
         return
@@ -49,42 +50,26 @@ class ReadWriteLock:
 
             :param timeout: Optional maximum seconds to wait for the lock. ``None``
                 (the default) waits indefinitely.
-        """
-        self._read_gate.wait()
 
+            :raises TimeoutError: If read access was not granted within ``timeout`` seconds.
+        """
         tid = threading.get_ident()
         start_time = time.time()
-        stop_time = start_time + timeout if timeout is not None else None
 
-        try:
-            self._lock.acquire()
-            try:
-                self._readers.append(tid)
+        def can_read():
+            # A thread that already holds read access is not held back by waiting writers,
+            # otherwise it would deadlock against a writer that is waiting on it.
+            readable = self._writer is None and (self._writers_waiting == 0 or tid in self._readers)
+            return readable
 
-                while True:
-                    if self._read_write_pivot >= 0:
-                        self._read_write_pivot += 1
-                        break
+        with self._lock:
+            if not self._lock.wait_for(can_read, timeout=timeout):
+                now_time = time.time()
+                elapsed = now_time - start_time
+                errmsg = "Timeout waiting to acquire read lock. start=%d end=%d elapsed=%d" % (start_time, now_time, elapsed)
+                raise TimeoutError(errmsg)
 
-                    self._lock.release()
-                    try:
-                        if stop_time is not None:
-                            time_left = stop_time - time.time()
-                            if time_left < 0:
-                                raise TimeoutError("Timeout waiting on read lock.")
-                            self._read_gate.wait(timeout=time_left)
-                        else:
-                            self._read_gate.wait()
-                    finally:
-                        self._lock.acquire()
-
-            finally:
-                self._lock.release()
-        except TimeoutError as toerr:
-            now_time = time.time()
-            elapsed = now_time - start_time
-            errmsg = "Timeout waiting to acquire read lock. start=%d end=%d elapsed=%d" % (start_time, now_time, elapsed)
-            raise TimeoutError(errmsg) from toerr
+            self._readers[tid] = self._readers.get(tid, 0) + 1
 
         return
 
@@ -94,43 +79,34 @@ class ReadWriteLock:
 
             :param timeout: Optional maximum seconds to wait for the lock. ``None``
                 (the default) waits indefinitely.
+
+            :raises TimeoutError: If write access was not granted within ``timeout`` seconds.
         """
         tid = threading.get_ident()
         start_time = time.time()
-        stop_time = start_time + timeout if timeout is not None else None
 
-        # Block new readers from starting to read
-        self._read_gate.clear()
+        def can_write():
+            writable = self._writer is None and len(self._readers) == 0
+            return writable
 
-        try:
-            self._lock.acquire()
+        with self._lock:
+            # Count ourselves as waiting so new readers hold off until we have had our turn.
             self._writers_waiting += 1
             try:
-                while self._read_write_pivot != 0:
-                    self._lock.release()
-                    try:
-
-                        if stop_time is not None:
-                            time_left = stop_time - time.time()
-                            if time_left < 0:
-                                raise TimeoutError("Timeout waiting on write lock.")
-                            self._write_gate.acquire(timeout=time_left)
-                        else:
-                            self._write_gate.acquire()
-
-                    finally:
-                        self._lock.acquire()
-
-                self._writers_waiting -= 1
-                self._read_write_pivot = -1
-                self._writer = tid
+                acquired = self._lock.wait_for(can_write, timeout=timeout)
             finally:
-                self._lock.release()
-        except TimeoutError as toerr:
-            now_time = time.time()
-            elapsed = now_time - start_time
-            errmsg = "Timeout waiting to acquire write lock. start=%d end=%d elapesed=%d" % (start_time, now_time, elapsed)
-            raise TimeoutError(errmsg) from toerr
+                self._writers_waiting -= 1
+
+            if not acquired:
+                # Readers that held off for us can go ahead now.
+                self._lock.notify_all()
+
+                now_time = time.time()
+                elapsed = now_time - start_time
+                errmsg = "Timeout waiting to acquire write lock. start=%d end=%d elapesed=%d" % (start_time, now_time, elapsed)
+                raise TimeoutError(errmsg)
+
+            self._writer = tid
 
         return
 
@@ -140,18 +116,15 @@ class ReadWriteLock:
         """
         tid = threading.get_ident()
 
-        self._lock.acquire()
-        try:
+        with self._lock:
             if tid not in self._readers:
                 raise SemanticError("Thread id(%d) attempting to release read lock when it was not owned." % tid) from None
 
-            if self._read_write_pivot <= 0:
-                raise SemanticError("Thread id(%d) is attempting to release the ReadWriteLock when it is in a write or neutral state." % tid) from None
+            self._readers[tid] -= 1
+            if self._readers[tid] == 0:
+                del self._readers[tid]
 
-            self._read_write_pivot -= 1
-
-        finally:
-            self._lock.release()
+            self._lock.notify_all()
 
         return
 
@@ -161,24 +134,12 @@ class ReadWriteLock:
         """
         tid = threading.get_ident()
 
-        self._lock.acquire()
-        try:
+        with self._lock:
             if self._writer != tid:
                 raise SemanticError("Thread id(%d) attempting to release write lock when it was not owned." % tid) from None
 
-            if self._read_write_pivot >= 0:
-                raise SemanticError("Thread id(%d) is attempting to release the ReadWriteLock when it is in a read or neutral state." % tid) from None
+            self._writer = None
 
-            self._read_write_pivot += 1
-
-            # Make the decision to allow readers before we let any waiting writers change
-            # the count of self._writers_waiting
-            if self._writers_waiting == 0:
-                self._read_gate.set()
-
-            # Don't release the write gate until we have checked to see if another writer is waiting
-            self._write_gate.release()
-        finally:
-            self._lock.release()
+            self._lock.notify_all()
 
         return

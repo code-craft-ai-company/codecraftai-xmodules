@@ -56,6 +56,29 @@ def logging_create_branch_logger(logger_name: str, logfilename: str, log_level: 
     return
 
 
+def _logging_most_verbose_level(*levels: Union[int, str]) -> int:
+    """
+        Returns the most verbose (lowest numbered) of the logging levels given.
+
+        :param levels: Logging levels given as ints or as registered level names such as 'DEBUG'.
+
+        :returns: The lowest numbered of the levels as an int.
+
+        :raises ValueError: If a level name is not a registered logging level name.
+    """
+    level_values = []
+    for nxt_level in levels:
+        if isinstance(nxt_level, str):
+            level_value = logging.getLevelName(nxt_level)
+            if not isinstance(level_value, int):
+                raise ValueError("Unknown logging level: {!r}".format(nxt_level))
+            nxt_level = level_value
+        level_values.append(int(nxt_level))
+
+    rtnval = min(level_values)
+    return rtnval
+
+
 def reinitialize_logging_as_interactive(location: LoggingLocation, file_level: Union[int, str], log_branches: List[Dict[str, str]] = []) -> str:
     """
         Helper method to re-initialize the logging when the path to the output directory changes shortly after startup of the framework.  This method also handles the configuration of
@@ -165,9 +188,9 @@ def reinitialize_logging_to_standard_file(location: LoggingLocation, console_lev
         root_logger.removeHandler(handler)
 
 
-    # Set the logging level of the root logger to the logfile level, this means that all the
-    # loggers will be clamped to the logging level of the root logger.
-    root_logger.setLevel(file_level)
+    # Set the logging level of the root logger to the more verbose of the logfile and console
+    # levels so neither is starved of records; each handler filters to its own level.
+    root_logger.setLevel(_logging_most_verbose_level(console_level, file_level))
 
 
     # Setup the complete logfile
@@ -261,9 +284,9 @@ def reinitialize_logging_as_service(location: LoggingLocation, console_level: Un
         root_logger.removeHandler(handler)
 
 
-    # Set the logging level of the root logger to the logfile level, this means that all the
-    # loggers will be clamped to the logging level of the root logger.
-    root_logger.setLevel(file_level)
+    # Set the logging level of the root logger to the more verbose of the logfile and console
+    # levels so neither is starved of records; each handler filters to its own level.
+    root_logger.setLevel(_logging_most_verbose_level(console_level, file_level))
 
 
     # Setup the complete logfile

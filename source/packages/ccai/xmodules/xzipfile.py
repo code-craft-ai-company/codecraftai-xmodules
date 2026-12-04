@@ -22,6 +22,9 @@ def create_archive_of_folder(folder_to_archive: str, archive_file: str, compress
         :param compression_level: The compression level to use when creating the archive.
     """
 
+    archive_file = os.path.abspath(archive_file)
+    archive_realpath = os.path.realpath(archive_file)
+
     dest_folder = os.path.dirname(archive_file)
 
     if not os.path.exists(dest_folder):
@@ -38,6 +41,10 @@ def create_archive_of_folder(folder_to_archive: str, archive_file: str, compress
             for fname in filenames:
 
                 filefull = os.path.join(dirpath, fname)
+
+                # Never add the archive being written when it sits inside the archived folder.
+                if os.path.realpath(filefull) == archive_realpath:
+                    continue
                 
                 afile = fname
                 if dirleaf != "":

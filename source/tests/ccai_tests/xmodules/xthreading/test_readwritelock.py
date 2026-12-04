@@ -63,5 +63,79 @@ class TestReadWriteLock(unittest.TestCase):
         
         return
 
+    def test_waiting_writer_acquires_when_reader_releases(self):
+        """MYT-545: a writer waiting on readers must be woken by release_read."""
+        lock = ReadWriteLock()
+        lock.acquire_read()
+
+        acquired = threading.Event()
+
+        def writer():
+            lock.acquire_write()
+            acquired.set()
+
+        th = threading.Thread(target=writer, daemon=True)
+        th.start()
+        time.sleep(0.2)
+
+        lock.release_read()
+        self.assertTrue(acquired.wait(THREAD_JOIN_TIMEOUT), "writer never acquired after the reader released")
+
+    def test_reader_acquires_after_writer_timeout(self):
+        """MYT-850: a timed-out acquire_write must not leave the lock closed to readers."""
+        lock = ReadWriteLock()
+        lock.acquire_read()
+
+        writer_result = {}
+
+        def writer():
+            try:
+                lock.acquire_write(timeout=0.2)
+            except TimeoutError as toerr:
+                writer_result["exc"] = toerr
+
+        wth = threading.Thread(target=writer, daemon=True)
+        wth.start()
+        wth.join(THREAD_JOIN_TIMEOUT)
+        self.assertFalse(wth.is_alive())
+        self.assertIsInstance(writer_result.get("exc"), TimeoutError)
+
+        lock.release_read()
+
+        reader_done = threading.Event()
+
+        def reader():
+            lock.acquire_read(timeout=1)
+            reader_done.set()
+
+        rth = threading.Thread(target=reader, daemon=True)
+        rth.start()
+        self.assertTrue(reader_done.wait(THREAD_JOIN_TIMEOUT), "acquire_read hung on a free lock after a writer timeout")
+
+    def test_release_read_by_non_owner_is_rejected(self):
+        """MYT-850: a thread that already released its read lock must not release another reader's."""
+        lock = ReadWriteLock()
+        lock.acquire_read()
+        lock.release_read()
+
+        other_has_read = threading.Event()
+        let_other_go = threading.Event()
+
+        def other_reader():
+            lock.acquire_read()
+            other_has_read.set()
+            let_other_go.wait(THREAD_JOIN_TIMEOUT)
+
+        th = threading.Thread(target=other_reader, daemon=True)
+        th.start()
+        self.assertTrue(other_has_read.wait(THREAD_JOIN_TIMEOUT))
+        try:
+            with self.assertRaises(SemanticError):
+                lock.release_read()
+        finally:
+            let_other_go.set()
+            th.join(THREAD_JOIN_TIMEOUT)
+
+
 if __name__ == '__main__':
     unittest.main()
