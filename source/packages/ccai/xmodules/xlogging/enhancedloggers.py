@@ -227,7 +227,7 @@ class EnhancedLogger:
         """
         marker = format_log_section_header(title)
 
-        self.log(LogLevel.NOTSET, marker)
+        self.info(marker)
         print(marker, file=SWAPPABLE_HOOKS.HOOK_SYS_STDOUT)
         return
 
@@ -301,7 +301,14 @@ class EnhancedLogger:
         return rv
 
     def __reduce__(self):
-        rv = self._logger.__reduce__()
+        """
+            Pickles the :class:`EnhancedLogger` by name so unpickling yields the
+            :class:`EnhancedLogger` for the same logger.
+        """
+        if isinstance(self._logger, logging.RootLogger):
+            rv = (getEnhancedLogger, ())
+        else:
+            rv = (getEnhancedLogger, (self._logger.name,))
         return rv
 
 

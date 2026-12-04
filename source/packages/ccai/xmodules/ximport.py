@@ -66,6 +66,10 @@ def import_file(name: str, loc: str, by_file_only=False) -> ModuleType:
                     pass
 
             spec = importlib.util.spec_from_file_location(name, str(loc))
+            if spec is None or spec.loader is None:
+                errmsg = "Unable to load module {!r} from file {!r}, no module loader is available for the file.".format(name, loc)
+                raise ImportError(errmsg, name=name, path=str(loc))
+
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             sys.modules[name] = mod

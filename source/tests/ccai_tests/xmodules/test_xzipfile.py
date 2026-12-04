@@ -43,6 +43,38 @@ class TestXZipfile(unittest.TestCase):
             self.assertEqual(names, ['file1.txt', 'sub/file2.txt'])
         return
 
+    def test_archive_inside_folder_does_not_contain_itself(self):
+        """MYT-851: an archive written inside the archived folder must not include itself."""
+        with tempfile.TemporaryDirectory() as td:
+            src_dir = os.path.join(td, 'data')
+            os.makedirs(src_dir)
+            with open(os.path.join(src_dir, 'f.txt'), 'w') as fh:
+                fh.write('content')
+            archive_path = os.path.join(src_dir, 'archive', 'out.zip')
+
+            create_archive_of_folder(src_dir, archive_path)
+
+            with zipfile.ZipFile(archive_path, 'r') as zf:
+                names = zf.namelist()
+            self.assertEqual(names, ['f.txt'])
+        return
+
+    def test_bare_relative_archive_name(self):
+        """MYT-851: an archive name without a directory is created in the current directory."""
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            src_dir = os.path.join(td, 'data')
+            os.makedirs(src_dir)
+            with open(os.path.join(src_dir, 'f.txt'), 'w') as fh:
+                fh.write('content')
+            os.chdir(td)
+            try:
+                create_archive_of_folder('data', 'out.zip')
+            finally:
+                os.chdir(orig_cwd)
+            self.assertTrue(os.path.isfile(os.path.join(td, 'out.zip')))
+        return
+
 
 if __name__ == '__main__':
     unittest.main()

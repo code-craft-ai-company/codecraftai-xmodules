@@ -13,7 +13,9 @@ __credits__ = []
 
 
 
-from threading import RLock, Semaphore
+from typing import Optional
+
+from threading import Condition, RLock, Semaphore
 
 from ccai.errors.exceptions import LooperError
 
@@ -38,6 +40,7 @@ class LooperQueue:
         self._queue = []
         self._queue_available = Semaphore(value=0)
         self._queue_lock = RLock()
+        self._queue_drained = Condition(self._queue_lock)
         self._queue_shutdown = None
         return
 
@@ -74,7 +77,9 @@ class LooperQueue:
                 raise LooperError("The queue has been shutdown, no more work is allowed to be queued.") from None
 
             self._queue.extend(packets)
-            self._queue_available.release()
+            if len(packets) > 0:
+                # One release per packet so every packet can be popped.
+                self._queue_available.release(len(packets))
 
             available = len(self._queue)
         finally:
@@ -94,17 +99,29 @@ class LooperQueue:
             if len(self._queue) > 0:
                 packet = self._queue.pop(0)
 
-                if self._queue_shutdown is not None:
-                    self._queue_shutdown.release()
+                if self._queue_shutdown is not None and len(self._queue) == 0:
+                    self._queue_drained.notify_all()
         finally:
             self._queue_lock.release()
 
         return packet
 
-    def shutdown_and_wait(self, notices):
+    def shutdown_and_wait(self, notices: int, *, timeout: Optional[float]=None) -> bool:
         """
-            Starts the queue shutdown and waits for the last work time to be removed
+            Starts the queue shutdown and waits for the last work item to be removed
             from the queue.
+
+            Appends ``notices`` :class:`LooperQueueShutdown` packets behind any queued work, one
+            for each worker that should exit, refuses any further work, and then waits until every
+            packet, the notices included, has been popped.  A worker that pops a notice exits its
+            loop, so once the queue has drained every notified worker is on its way out.
+
+            :param notices: The number of :class:`LooperQueueShutdown` notices to queue, normally
+                            the number of workers servicing the queue.
+            :param timeout: Optional maximum seconds to wait for the queue to drain. ``None``
+                            (the default) waits indefinitely.
+
+            :returns: ``True`` if the queue drained, ``False`` if the timeout expired first.
         """
 
         self._queue_lock.acquire()
@@ -112,9 +129,13 @@ class LooperQueue:
             for _ in range(0, notices):
                 self._queue.append(LooperQueueShutdown())
 
-            wcount = (len(self._queue) - 1) * -1
-            self._queue_shutdown = Semaphore(value=wcount)
+            if notices > 0:
+                self._queue_available.release(notices)
+
+            self._queue_shutdown = True
+
+            rtnval = self._queue_drained.wait_for(lambda: len(self._queue) == 0, timeout=timeout)
         finally:
             self._queue_lock.release()
 
-        return
+        return rtnval
