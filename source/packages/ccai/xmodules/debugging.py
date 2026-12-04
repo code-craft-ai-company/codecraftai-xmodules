@@ -74,9 +74,7 @@ def debugger_wellknown_breakpoint_entry(debugger: str, breakpoint_name: str, con
 
             # The remote debug flag was passed on the commandline so we break here.
             import debugpy
-            # Only listen and wait for a client when no debugger is attached yet; when one is
-            # already attached the breakpoint stops in it directly.
-            if not invscode:
+            if invscode:
                 debugpy.listen(("127.0.0.1", DEFAULT_DEBUG_PORT))
                 debugpy.wait_for_client()
             debugpy.breakpoint()
@@ -109,9 +107,7 @@ def debugger_wellknown_breakpoint_code_append(debugger: str, breakpoint_name: st
             code_lines.append('')
             code_lines.append('{}# The remote debug flag was passed on the commandline so we break here.'.format(current_indent))
             code_lines.append('{}import debugpy'.format(current_indent))
-            # Only listen and wait for a client when no debugger is attached yet; when one is
-            # already attached the breakpoint stops in it directly.
-            if not invscode:
+            if invscode:
                 code_lines.append('{}debugpy.listen(("127.0.0.1", {}))'.format(current_indent, DEFAULT_DEBUG_PORT))
                 code_lines.append('{}debugpy.wait_for_client()'.format(current_indent))
             code_lines.append('{}debugpy.breakpoint()'.format(current_indent))
